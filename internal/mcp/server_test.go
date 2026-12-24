@@ -513,7 +513,7 @@ func bigRows(n, size int) [][]any {
 
 func TestOversizedResponseFallsBackToBoundedError(t *testing.T) {
 	m := newMock(t)
-	m.SetBody(registrytest.FootprintsPath, registrytest.Footprints(bigRows(60, 60_000)...))
+	m.SetBody(registrytest.FootprintsPath, registrytest.Footprints(bigRows(100, 30_000)...))
 	opts := defaultServeOptions()
 	lines := []string{
 		fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":%s}`, initParamsJSON("2025-06-18")),

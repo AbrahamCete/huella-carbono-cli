@@ -72,7 +72,12 @@ func (c *Client) loadFootprints(ctx context.Context) (*dataset, error) {
 	return c.load(ctx, FootprintsPath, "Registro de huella de carbono: listado de huellas (listadohuelladecarbono.xlsx)", "the carbon footprint workbook", footprintSheet)
 }
 
-// yearTracker finds the newest footprint year and decides whether it is still partial.
+// recentYears is how long after a footprint year its registrations keep arriving in large
+// numbers. In the file of December 2026, two thirds of the footprints for 2024 had been
+// registered during 2026.
+const recentYears = 2
+
+// yearTracker finds the newest footprint year and decides which years are still partial.
 type yearTracker struct {
 	newest int
 	last   time.Time
@@ -84,9 +89,14 @@ func (t *yearTracker) see(year *int) {
 	}
 }
 
-// partial reports whether organizations are still registering footprints for year. They
-// calculate a year after it ends, so the newest year of a recent file is incomplete.
+// partial reports whether many organizations are still registering footprints for year.
 func (t *yearTracker) partial(year int) bool {
+	return year >= t.last.UTC().Year()-recentYears
+}
+
+// justOpened reports whether year is the newest one of a recent file. Organizations
+// calculate a year after it ends, so it has too few footprints for a default ranking.
+func (t *yearTracker) justOpened(year int) bool {
 	return year == t.newest && year >= t.last.UTC().Year()-1
 }
 
@@ -95,7 +105,7 @@ func (t *yearTracker) mark(f *Footprint) {
 }
 
 func (t *yearTracker) warning() Warning {
-	return Warning{"partial_year", fmt.Sprintf("Footprints for %d are still being registered. A lower count or a missing company does not mean a fall in emissions or participation.", t.newest)}
+	return Warning{"partial_year", fmt.Sprintf("Footprints for %d and later are still being registered: organizations register a year during the following years, so its counts and rankings keep growing. A lower count or a missing company does not mean a fall in emissions or participation.", t.last.UTC().Year()-recentYears)}
 }
 
 var (
@@ -179,7 +189,7 @@ func (c *Client) Footprints(ctx context.Context, q FootprintsQuery) (*Footprints
 	}
 	match := footprintFilter(q)
 	years := yearTracker{last: d.last}
-	matched, rows := 0, []Footprint{}
+	matched, rows, budget := 0, []Footprint{}, textBudget{}
 	info, err := d.read(ctx, footprintSheet, func(r sheetRow) error {
 		years.see(r.integer("year"))
 		if !match(r) {
@@ -187,6 +197,7 @@ func (c *Client) Footprints(ctx context.Context, q FootprintsQuery) (*Footprints
 		}
 		if matched++; matched > q.Offset && len(rows) < q.Limit {
 			rows = append(rows, newFootprint(r))
+			return budget.keep(textBytes(rows[len(rows)-1]))
 		}
 		return nil
 	})
@@ -196,15 +207,16 @@ func (c *Client) Footprints(ctx context.Context, q FootprintsQuery) (*Footprints
 	return &FootprintsResult{
 		Page:     newPage(matched, q.Offset, q.Limit, len(rows)),
 		Rows:     rows,
-		Warnings: footprintWarnings(rows, &years, matched, info),
+		Warnings: footprintWarnings(rows, &years, q.Year, matched, info),
 		Source:   d.source,
 	}, nil
 }
 
-// footprintWarnings marks partial years in rows and lists the caveats that apply.
-func footprintWarnings(rows []Footprint, years *yearTracker, matched int, info *sheetInfo) []Warning {
+// footprintWarnings marks partial years in rows and lists the caveats that apply. asked is
+// the year of the filter, or 0: a search without matches in a recent year needs the caveat.
+func footprintWarnings(rows []Footprint, years *yearTracker, asked, matched int, info *sheetInfo) []Warning {
 	out := qualityWarnings(info)
-	partial, missing := false, false
+	partial, missing := years.partial(asked), false
 	for i := range rows {
 		years.mark(&rows[i])
 		partial = partial || rows[i].YearPartial
@@ -235,11 +247,13 @@ func (c *Client) Company(ctx context.Context, nif string) (*CompanyResult, error
 	}
 	res := &CompanyResult{NIF: normalizeNIF(nif), Names: []string{}, Years: []int{}, Source: d.source}
 	match := footprintFilter(FootprintsQuery{NIF: nif})
-	years := yearTracker{last: d.last}
+	years, budget := yearTracker{last: d.last}, textBudget{}
 	info, err := d.read(ctx, footprintSheet, func(r sheetRow) error {
 		years.see(r.integer("year"))
 		if match(r) && len(res.Footprints) < MaxLimit {
-			res.Footprints = append(res.Footprints, newFootprint(r))
+			f := newFootprint(r)
+			res.Footprints = append(res.Footprints, f)
+			return budget.keep(textBytes(f))
 		}
 		return nil
 	})
@@ -260,7 +274,7 @@ func (c *Client) Company(ctx context.Context, nif string) (*CompanyResult, error
 			res.Names = append(res.Names, *f.Organization)
 		}
 	}
-	res.Warnings = footprintWarnings(res.Footprints, &years, len(res.Footprints), info)
+	res.Warnings = footprintWarnings(res.Footprints, &years, 0, len(res.Footprints), info)
 	return res, nil
 }
 
@@ -345,7 +359,7 @@ func (c *Client) Ranking(ctx context.Context, q RankingQuery) (*RankingResult, e
 	year := q.Year
 	if year == 0 {
 		for y := range rankings {
-			if !years.partial(y) {
+			if !years.justOpened(y) {
 				year = max(year, y)
 			}
 		}
@@ -363,7 +377,13 @@ func (c *Client) Ranking(ctx context.Context, q RankingQuery) (*RankingResult, e
 	}
 	slices.SortFunc(res.Rows, rankBefore)
 	res.Warnings = qualityWarnings(info)
+	// The heaps only refer to text of the workbook, so the budget applies to the year
+	// that is returned.
+	var budget textBudget
 	for i := range res.Rows {
+		if err := budget.keep(textBytes(res.Rows[i].Footprint)); err != nil {
+			return nil, readError(ctx, err, d.label)
+		}
 		res.Rows[i].Rank = i + 1
 		years.mark(&res.Rows[i].Footprint)
 	}

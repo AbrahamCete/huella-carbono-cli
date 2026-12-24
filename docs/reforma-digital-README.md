@@ -27,8 +27,9 @@ absorción de CO2, a partir de los tres libros Excel que publica el Ministerio.
 
 - **Cobertura**: el Registro solo contiene las organizaciones y los años inscritos. No es
   un inventario de emisiones.
-- **Año parcial**: las huellas del año más reciente siguen inscribiéndose. Un recuento
-  menor no significa una caída.
+- **Años parciales**: las huellas de los últimos dos o tres años siguen inscribiéndose, por
+  lo que sus recuentos y clasificaciones aún aumentan. Un recuento menor no significa una
+  caída.
 - **Valores ausentes**: se devuelven como `null`, nunca como cero. Unas 1.700 huellas no
   tienen un total publicado.
 - **Alcance 3**: las emisiones de distintas organizaciones se solapan y no deben sumarse.

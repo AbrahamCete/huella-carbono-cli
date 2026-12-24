@@ -56,7 +56,7 @@ Output is JSON. Add `--human` for text. Run `huella-carbono help <command>` for 
 | `2` | Invalid arguments or invalid `HUELLA_BASE_URL` |
 | `3` | The registry has no such company or project |
 
-Text filters ignore case and accents. Place names work in every usual form: `Balears,
+Text filters ignore case and accents, and `SA`, `S.A.`, and `S. A.` are equivalent. Place names work in every usual form: `Balears,
 Illes` (as published), `Illes Balears`, and `Baleares` are the same filter. Output keeps
 the published labels.
 
@@ -66,8 +66,12 @@ Every response has a `warnings` array with the caveats that apply to it:
 
 - **Not an inventory.** The registry covers only the organizations and years that were
   registered. A ranking is a ranking of registered footprints, not of all emitters.
-- **The newest year is partial.** Organizations calculate a year after it ends. Those rows
-  have `year_partial: true`, and `ranking` uses the newest complete year by default.
+- **Recent years are partial.** Organizations register a footprint during the years that
+  follow it. In the file of December 2026, 68 % of the footprints for 2024 had been
+  registered in 2026. Years within two years of the file date have `year_partial: true`
+  (`partial` in `stats`) and a `partial_year` warning, so a lower count is not a fall.
+  `ranking` skips only the newest year by default: it uses 2024 in that file, with the
+  warning. Older years can still receive some registrations.
 - **Missing values are `null`, never `0`.** About 1,700 footprints have no published total.
   A published `0` stays `0`.
 - **Scope 3 overlaps.** The scope 3 emissions of one organization can be the scope 1
@@ -118,8 +122,8 @@ queue, so the largest request that the server accepts is slightly under 1 MiB.
   revalidated with a conditional request, which MITECO answers with HTTP `304`.
   `source.cached` shows when a response made no request.
 - The footprint workbook is a 23 MB download. Sheets are found by name and read as a
-  stream, with limits of 28 MiB compressed, 256 ZIP entries, 64 MiB per sheet, and 16 MiB of
-  shared strings.
+  stream, with limits of 28 MiB compressed, 256 ZIP entries, 64 MiB per sheet, 16 MiB of
+  shared strings, 32 KiB per cell, and 8 MiB of text per result.
 - `HUELLA_BASE_URL` replaces the origin for tests. It accepts only loopback addresses;
   blank or other values stop the program with exit code `2`.
 

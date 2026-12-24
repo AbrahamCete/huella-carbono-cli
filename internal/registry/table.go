@@ -12,7 +12,10 @@ import (
 	"unicode"
 )
 
-const maxPreambleRows = 60
+const (
+	maxPreambleRows = 60
+	maxHeaderBytes  = 1 << 10 // longer texts are never compared with the headers
+)
 
 // column identifies one table column by its header, never by its letter.
 type column struct {
@@ -46,6 +49,7 @@ func normalizeHeader(s string) (name, unit string) {
 type sheetInfo struct {
 	updatedOn  *string
 	totals     []PublishedTotal
+	labels     textBudget           // text of the labels in totals
 	missing    []string             // optional columns that are absent
 	unreadable map[cellRef]struct{} // cells that should be numbers or dates but are not
 }
@@ -80,7 +84,9 @@ func readSheet(ctx context.Context, wb *workbook, shared []string, spec sheetSpe
 				return err
 			}
 			if found == nil {
-				readPreamble(previous, cells, wb.date1904, info)
+				if err := readPreamble(previous, cells, wb.date1904, info); err != nil {
+					return err
+				}
 				previous = append(previous[:0], cells...)
 			}
 			index = found
@@ -109,7 +115,7 @@ func (spec sheetSpec) findHeader(cells []cell, info *sheetInfo) (map[string]int,
 	headers := map[string]header{}
 	duplicated := map[string]bool{}
 	for i, c := range cells {
-		if c.kind != cellText {
+		if c.kind != cellText || len(c.text) > maxHeaderBytes {
 			continue
 		}
 		name, unit := normalizeHeader(c.text)
@@ -148,7 +154,7 @@ func (spec sheetSpec) findHeader(cells []cell, info *sheetInfo) (map[string]int,
 
 // readPreamble collects the update date and the totals above the table. The label of a
 // figure is the nearest text to its left or, in horizontal layouts, the text above it.
-func readPreamble(previous, cells []cell, date1904 bool, info *sheetInfo) {
+func readPreamble(previous, cells []cell, date1904 bool, info *sheetInfo) error {
 	for i, c := range cells {
 		value, ok := parseNumber(c)
 		if !ok {
@@ -162,9 +168,15 @@ func readPreamble(previous, cells []cell, date1904 bool, info *sheetInfo) {
 			if _, numeric := parseNumber(cells[j]); numeric {
 				break
 			}
+			if err := info.labels.keep(len(cells[j].text)); err != nil {
+				return err
+			}
 			label = cleanLabel(cells[j].text)
 		}
 		if label == "" && i < len(previous) && previous[i].kind == cellText {
+			if err := info.labels.keep(len(previous[i].text)); err != nil {
+				return err
+			}
 			label = cleanLabel(previous[i].text)
 		}
 		switch folded := foldText(label); {
@@ -175,6 +187,7 @@ func readPreamble(previous, cells []cell, date1904 bool, info *sheetInfo) {
 			info.totals = append(info.totals, PublishedTotal{Label: label, Value: value})
 		}
 	}
+	return nil
 }
 
 func cleanLabel(s string) string { return strings.Join(strings.Fields(s), " ") }
@@ -282,8 +295,9 @@ func (r sheetRow) link(key string) *string {
 }
 
 // spanishNumber matches preformatted text such as "12.045.591" or "1.234,5". A single
-// "1.5" is ambiguous and does not match.
-var spanishNumber = regexp.MustCompile(`^-?([0-9]{1,3}(\.[0-9]{3})+|[0-9]+)(,[0-9]+)?$`)
+// "1.5" is ambiguous and does not match, and neither does "0.123": no thousands group
+// starts with zero.
+var spanishNumber = regexp.MustCompile(`^-?([1-9][0-9]{0,2}(\.[0-9]{3})+|[0-9]+)(,[0-9]+)?$`)
 
 func parseNumber(c cell) (float64, bool) {
 	s := strings.TrimSpace(c.text)

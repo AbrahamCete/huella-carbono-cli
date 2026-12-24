@@ -2,6 +2,7 @@ package registry
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 )
@@ -33,8 +34,9 @@ type inflightCall struct {
 type loadFunc func(ctx context.Context, stale *payload) (payload, error)
 
 // bodyCache is an in-memory read-through cache with singleflight coalescing. It never
-// stores errors, and waiters retry when the request owner was canceled. An expired body
-// is never served, but it stays available for revalidation until it is evicted.
+// stores errors, and waiters retry when the request owner was canceled or had too little
+// time left. An expired body is never served, but it stays available for revalidation until
+// it is evicted.
 type bodyCache struct {
 	ttl      time.Duration
 	maxItems int
@@ -108,6 +110,10 @@ func (c *bodyCache) lead(ctx context.Context, key string, stale *payload, call *
 	p, err := load(ctx, stale)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return payload{}, false, ctxErr
+	}
+	var local *localDeadlineError
+	if errors.As(err, &local) {
+		return payload{}, false, err // the call stays abandoned
 	}
 	call.payload, call.err, call.abandoned = p, err, false
 	return p, false, err

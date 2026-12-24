@@ -369,3 +369,13 @@ func TestBlockedWritersRespectContext(t *testing.T) {
 		t.Fatal("blocked output ignores cancellation")
 	}
 }
+
+func TestRankingExplainsThatRecentYearsStillGrow(t *testing.T) {
+	h := newHarness(t)
+	if code := h.run("help", "ranking"); code != ExitOK || strings.Contains(h.stdout.String(), "complete year") || !strings.Contains(h.stdout.String(), "keep arriving") {
+		t.Errorf("exit=%d help = %s", code, h.stdout.String())
+	}
+	if code := h.run("ranking", "--human"); code != ExitOK || !strings.Contains(h.stdout.String(), "Largest footprints of 2024") || !strings.Contains(h.stdout.String(), "Footprints for 2024 and later are still being registered") {
+		t.Errorf("exit=%d output = %s", code, h.stdout.String())
+	}
+}

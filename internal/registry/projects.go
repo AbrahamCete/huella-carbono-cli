@@ -85,7 +85,7 @@ func newProject(r sheetRow, status string) Project {
 var warnContacts = Warning{"contact_details_omitted", "The workbook also publishes contact details with personal data for each project. This tool never returns them."}
 
 // eachProject streams the projects of the given status, or of all of them.
-func (c *Client) eachProject(ctx context.Context, status string, visit func(Project)) (*dataset, map[string]*sheetInfo, error) {
+func (c *Client) eachProject(ctx context.Context, status string, visit func(Project) error) (*dataset, map[string]*sheetInfo, error) {
 	specs := make([]sheetSpec, len(projectSheets))
 	for i, s := range projectSheets {
 		specs[i] = s.spec
@@ -100,8 +100,7 @@ func (c *Client) eachProject(ctx context.Context, status string, visit func(Proj
 			continue
 		}
 		info, err := d.read(ctx, s.spec, func(r sheetRow) error {
-			visit(newProject(r, s.status))
-			return nil
+			return visit(newProject(r, s.status))
 		})
 		if err != nil {
 			return nil, nil, err
@@ -128,16 +127,18 @@ func (c *Client) Projects(ctx context.Context, q ProjectsQuery) (*ProjectsResult
 	defer cancel()
 	words := textMatcher(q.Query)
 	province, ccaa := placeMatcher(provinces, q.Province), placeMatcher(ccaas, q.CCAA)
-	matched, rows := 0, []Project{}
-	d, infos, err := c.eachProject(ctx, q.Status, func(p Project) {
+	matched, rows, budget := 0, []Project{}, textBudget{}
+	d, infos, err := c.eachProject(ctx, q.Status, func(p Project) error {
 		if (q.Available && (p.AvailableTCO2 == nil || *p.AvailableTCO2 <= 0)) ||
 			(q.Transferable && (p.Transferable == nil || !*p.Transferable)) ||
 			!province(p.Province) || !ccaa(p.CCAA) || !words(&p.Code, p.Name, p.Municipality, p.Promoter) {
-			return
+			return nil
 		}
 		if matched++; matched > q.Offset && len(rows) < q.Limit {
 			rows = append(rows, p)
+			return budget.keep(textBytes(p))
 		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -162,10 +163,11 @@ func (c *Client) Project(ctx context.Context, code string) (*ProjectResult, erro
 	ctx, cancel := withDefaultTimeout(ctx)
 	defer cancel()
 	var found *Project
-	d, infos, err := c.eachProject(ctx, "", func(p Project) {
+	d, infos, err := c.eachProject(ctx, "", func(p Project) error {
 		if found == nil && strings.EqualFold(p.Code, code) {
 			found = &p
 		}
+		return nil
 	})
 	if err != nil {
 		return nil, err

@@ -77,7 +77,7 @@ func newMovement(r sheetRow, kind string) Movement {
 }
 
 // eachMovement streams the movements of the given type, or of all of them.
-func (c *Client) eachMovement(ctx context.Context, kind string, visit func(Movement)) (*dataset, map[string]*sheetInfo, error) {
+func (c *Client) eachMovement(ctx context.Context, kind string, visit func(Movement) error) (*dataset, map[string]*sheetInfo, error) {
 	specs := make([]sheetSpec, len(movementSheets))
 	for i, s := range movementSheets {
 		specs[i] = s.spec
@@ -92,8 +92,7 @@ func (c *Client) eachMovement(ctx context.Context, kind string, visit func(Movem
 			continue
 		}
 		info, err := d.read(ctx, s.spec, func(r sheetRow) error {
-			visit(newMovement(r, s.kind))
-			return nil
+			return visit(newMovement(r, s.kind))
 		})
 		if err != nil {
 			return nil, nil, err
@@ -124,14 +123,14 @@ func (c *Client) Offsets(ctx context.Context, q OffsetsQuery) (*OffsetsResult, e
 	defer cancel()
 	words, nif := textMatcher(q.Query), normalizeNIF(q.NIF)
 	res := &OffsetsResult{Rows: []Movement{}, Totals: []TypeTotal{}}
-	matched := 0
-	d, infos, err := c.eachMovement(ctx, q.Type, func(m Movement) {
+	matched, budget := 0, textBudget{}
+	d, infos, err := c.eachMovement(ctx, q.Type, func(m Movement) error {
 		if (nif != "" && (m.NIF == nil || normalizeNIF(*m.NIF) != nif)) ||
 			(q.FootprintYear != 0 && intOr(m.FootprintYear) != q.FootprintYear) ||
 			(q.Year != 0 && (m.Date == nil || !strings.HasPrefix(*m.Date, itoa(q.Year)+"-"))) ||
 			(q.Project != "" && (m.ProjectCode == nil || !strings.EqualFold(*m.ProjectCode, q.Project))) ||
 			!words(m.Organization, m.Recipient, m.ProjectName) {
-			return
+			return nil
 		}
 		if n := len(res.Totals); n == 0 || res.Totals[n-1].Type != m.Type {
 			res.Totals = append(res.Totals, TypeTotal{Type: m.Type})
@@ -139,7 +138,9 @@ func (c *Client) Offsets(ctx context.Context, q OffsetsQuery) (*OffsetsResult, e
 		res.Totals[len(res.Totals)-1].add(m)
 		if matched++; matched > q.Offset && len(res.Rows) < q.Limit {
 			res.Rows = append(res.Rows, m)
+			return budget.keep(textBytes(m))
 		}
+		return nil
 	})
 	if err != nil {
 		return nil, err

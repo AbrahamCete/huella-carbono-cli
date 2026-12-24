@@ -92,7 +92,7 @@ func TestFootprintValues(t *testing.T) {
 	if f := byCode["2015-a010"]; f.Verifier != nil || f.Boundaries != nil || text(f.NIF) != "A-11111111" {
 		t.Errorf("U+2002, formula zero, and tab: %+v", f)
 	}
-	if !sparse.YearPartial || byCode["2024-a201"].YearPartial || text(sparse.Sector) != "I. Hostelería" || sparse.Boundaries != nil {
+	if !sparse.YearPartial || !byCode["2024-a201"].YearPartial || byCode["2023-a100"].YearPartial || text(sparse.Sector) != "I. Hostelería" || sparse.Boundaries != nil {
 		t.Errorf("sparse row = %+v", sparse)
 	}
 	got := codes(res.Warnings)
@@ -171,7 +171,7 @@ func TestRanking(t *testing.T) {
 		want             string
 		matched, missing int
 	}{
-		{"default year is the newest complete one", RankingQuery{Limit: 10}, 2024, "2024-a201 2024-a202", 3, 1},
+		{"default year skips the newest one", RankingQuery{Limit: 10}, 2024, "2024-a201 2024-a202", 3, 1},
 		{"limit keeps the largest", RankingQuery{Limit: 1}, 2024, "2024-a201", 3, 1},
 		{"partial year on request", RankingQuery{Year: 2025, Limit: 5}, 2025, "2025-a300", 1, 0},
 		{"missing scope 3 is not ranked", RankingQuery{Year: 2014, By: "scope3", Limit: 5}, 2014, "", 1, 1},
@@ -192,7 +192,7 @@ func TestRanking(t *testing.T) {
 			if strings.Join(got, " ") != tt.want || res.Year != tt.year || res.Matched != tt.matched || res.ExcludedMissing != tt.missing {
 				t.Errorf("ranking = %+v", res)
 			}
-			if codes(res.Warnings)["partial_year"] != (tt.year == 2025) {
+			if codes(res.Warnings)["partial_year"] != (tt.year >= 2024) {
 				t.Errorf("warnings = %+v", res.Warnings)
 			}
 		})
@@ -375,7 +375,7 @@ func TestStats(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := res.Footprints
-	if f.Footprints != 7 || f.DistinctNIFs != 4 || f.WithoutNIF != 1 || f.MissingTotals != 1 || len(f.ByYear) != 5 || !f.ByYear[4].Partial || f.ByYear[3].Partial || f.ByYear[3].MissingTotal != 1 {
+	if f.Footprints != 7 || f.DistinctNIFs != 4 || f.WithoutNIF != 1 || f.MissingTotals != 1 || len(f.ByYear) != 5 || !f.ByYear[4].Partial || !f.ByYear[3].Partial || f.ByYear[2].Partial || f.ByYear[3].MissingTotal != 1 {
 		t.Errorf("footprints = %+v", f)
 	}
 	if f.ByCCAA[0] != (LabelCount{"Balears, Illes", 3}) {

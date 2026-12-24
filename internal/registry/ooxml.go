@@ -2,6 +2,7 @@ package registry
 
 import (
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/xml"
@@ -22,7 +23,8 @@ const (
 	maxSharedStrings     = 1_000_000
 	maxSheetRows         = 200_000
 	maxSheetColumns      = 256
-	maxCellBytes         = 256 << 10
+	maxCellBytes         = 32 << 10  // Excel allows 32,767 characters
+	maxTokenBytes        = 256 << 10 // one XML token: a full cell with every character escaped
 	maxXMLDepth          = 32
 )
 
@@ -61,7 +63,7 @@ func openWorkbook(body []byte) (*workbook, error) {
 	if err != nil {
 		return nil, err
 	}
-	err = wb.scan(workbookPath, maxMetadataBytes, func(d *xml.Decoder, start xml.StartElement) error {
+	err = wb.scan(workbookPath, maxMetadataBytes, func(d *partDecoder, start xml.StartElement) error {
 		switch start.Name.Local {
 		case "workbookPr":
 			v := attr(start, "date1904")
@@ -88,7 +90,7 @@ func openWorkbook(body []byte) (*workbook, error) {
 // relationships maps relationship IDs to part names and finds the shared strings.
 func (wb *workbook) relationships() (map[string]string, error) {
 	targets := map[string]string{}
-	err := wb.scan("xl/_rels/workbook.xml.rels", maxMetadataBytes, func(_ *xml.Decoder, start xml.StartElement) error {
+	err := wb.scan("xl/_rels/workbook.xml.rels", maxMetadataBytes, func(_ *partDecoder, start xml.StartElement) error {
 		if start.Name.Local != "Relationship" || strings.EqualFold(attr(start, "TargetMode"), "External") {
 			return nil
 		}
@@ -183,13 +185,13 @@ var errStop = errors.New("stop")
 
 // scan calls onStart for each start element of a part. Raw tokens are enough because
 // only local names matter, and they are much faster on large sheets.
-func (wb *workbook) scan(part string, limit int64, onStart func(*xml.Decoder, xml.StartElement) error) error {
+func (wb *workbook) scan(part string, limit int64, onStart func(*partDecoder, xml.StartElement) error) error {
 	rc, err := wb.openPart(part, limit)
 	if err != nil {
 		return err
 	}
 	defer rc.Close()
-	d := xml.NewDecoder(rc)
+	d := newPartDecoder(rc)
 	depth, sawRoot := 0, false
 	for {
 		tok, err := rawToken(d)
@@ -224,9 +226,49 @@ func (wb *workbook) scan(part string, limit int64, onStart func(*xml.Decoder, xm
 	}
 }
 
+// partDecoder is an XML decoder that limits the size of each token. The decoder keeps a
+// whole token in memory, so one huge attribute or text would otherwise cost as much as the
+// limit of the part, several times over.
+type partDecoder struct {
+	*xml.Decoder
+	in *tokenReader
+}
+
+func newPartDecoder(r io.Reader) *partDecoder {
+	in := &tokenReader{r: bufio.NewReader(r)}
+	return &partDecoder{xml.NewDecoder(in), in}
+}
+
+// tokenReader counts the bytes read since the last token. The decoder uses ReadByte only,
+// because it wraps readers that lack it in a buffer.
+type tokenReader struct {
+	r *bufio.Reader
+	n int
+}
+
+func (t *tokenReader) ReadByte() (byte, error) {
+	if t.n++; t.n > maxTokenBytes {
+		return 0, formatErrorf("the workbook contains an oversized XML token")
+	}
+	return t.r.ReadByte()
+}
+
+func (t *tokenReader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	b, err := t.ReadByte()
+	if err != nil {
+		return 0, err
+	}
+	p[0] = b
+	return 1, nil
+}
+
 // rawToken returns the next token and maps syntax errors to format errors. Document type
 // declarations are refused: OOXML never has them.
-func rawToken(d *xml.Decoder) (xml.Token, error) {
+func rawToken(d *partDecoder) (xml.Token, error) {
+	d.in.n = 0
 	tok, err := d.RawToken()
 	if err != nil {
 		var syntax *xml.SyntaxError
@@ -246,7 +288,7 @@ func rawToken(d *xml.Decoder) (xml.Token, error) {
 var errConsumed = errors.New("consumed")
 
 // element streams the inside of the element that was just opened, up to its end tag.
-func element(d *xml.Decoder, visit func(tok xml.Token, depth int) error) error {
+func element(d *partDecoder, visit func(tok xml.Token, depth int) error) error {
 	for depth := 1; ; {
 		tok, err := rawToken(d)
 		if err == io.EOF {
@@ -275,7 +317,7 @@ func element(d *xml.Decoder, visit func(tok xml.Token, depth int) error) error {
 }
 
 // richText collects the text runs of an <si> or <is> element without phonetic hints.
-func richText(d *xml.Decoder, buf *bytes.Buffer) error {
+func richText(d *partDecoder, buf *bytes.Buffer) error {
 	inText, phonetic := false, 0
 	return element(d, func(tok xml.Token, depth int) error {
 		switch t := tok.(type) {
@@ -307,7 +349,7 @@ func (wb *workbook) sharedStrings(ctx context.Context) ([]string, error) {
 	}
 	var out []string
 	var buf bytes.Buffer
-	err := wb.scan(wb.strings, maxSharedStringBytes, func(d *xml.Decoder, start xml.StartElement) error {
+	err := wb.scan(wb.strings, maxSharedStringBytes, func(d *partDecoder, start xml.StartElement) error {
 		if start.Name.Local != "si" {
 			return nil
 		}
@@ -368,7 +410,7 @@ func (wb *workbook) rows(ctx context.Context, sheet string, shared []string, vis
 		buf   bytes.Buffer
 		count int
 	)
-	return wb.scan(part, maxSheetBytes, func(d *xml.Decoder, start xml.StartElement) error {
+	return wb.scan(part, maxSheetBytes, func(d *partDecoder, start xml.StartElement) error {
 		if start.Name.Local != "row" {
 			return nil
 		}
@@ -389,7 +431,7 @@ func (wb *workbook) rows(ctx context.Context, sheet string, shared []string, vis
 	})
 }
 
-func readRow(d *xml.Decoder, shared []string, buf *bytes.Buffer, cells *[]cell) error {
+func readRow(d *partDecoder, shared []string, buf *bytes.Buffer, cells *[]cell) error {
 	next := 0
 	return element(d, func(tok xml.Token, _ int) error {
 		start, ok := tok.(xml.StartElement)
@@ -416,7 +458,7 @@ func readRow(d *xml.Decoder, shared []string, buf *bytes.Buffer, cells *[]cell) 
 	})
 }
 
-func readCell(d *xml.Decoder, kind string, shared []string, buf *bytes.Buffer) (cell, error) {
+func readCell(d *partDecoder, kind string, shared []string, buf *bytes.Buffer) (cell, error) {
 	buf.Reset()
 	inValue := false
 	err := element(d, func(tok xml.Token, _ int) error {

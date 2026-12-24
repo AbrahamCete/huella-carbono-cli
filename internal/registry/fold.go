@@ -3,6 +3,7 @@ package registry
 import (
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 var latinFold = strings.NewReplacer(
@@ -32,10 +33,29 @@ func foldText(s string) string {
 	}), " ")
 }
 
+// joinInitials joins adjacent single letters of a folded text, so that "S.A.", "S. A.",
+// and "SA" compare equal.
+func joinInitials(folded string) string {
+	var b strings.Builder
+	initial := false
+	for i, w := range strings.Fields(folded) {
+		r, size := utf8.DecodeRuneInString(w)
+		single := size == len(w) && unicode.IsLetter(r)
+		if i > 0 && !(initial && single) {
+			b.WriteByte(' ')
+		}
+		b.WriteString(w)
+		initial = single
+	}
+	return b.String()
+}
+
 // textMatcher reports whether every word of query occurs in the given texts, in any
-// order. An empty query matches everything.
+// order. Query and texts are compared as written and with joined initials. An empty query
+// matches everything.
 func textMatcher(query string) func(texts ...*string) bool {
-	words := strings.Fields(foldText(query))
+	folded := foldText(query)
+	words, joined := strings.Fields(folded), strings.Fields(joinInitials(folded))
 	return func(texts ...*string) bool {
 		if len(words) == 0 {
 			return true
@@ -43,17 +63,24 @@ func textMatcher(query string) func(texts ...*string) bool {
 		var all strings.Builder
 		for _, t := range texts {
 			if t != nil {
-				all.WriteString(foldText(*t))
+				folded := foldText(*t)
+				all.WriteString(folded)
+				all.WriteByte('\n')
+				all.WriteString(joinInitials(folded))
 				all.WriteByte('\n')
 			}
 		}
-		for _, w := range words {
-			if !strings.Contains(all.String(), w) {
-				return false
-			}
-		}
-		return true
+		return containsAll(all.String(), words) || containsAll(all.String(), joined)
 	}
+}
+
+func containsAll(s string, words []string) bool {
+	for _, w := range words {
+		if !strings.Contains(s, w) {
+			return false
+		}
+	}
+	return true
 }
 
 // uninvert turns the published form "Rioja, La" into "La Rioja".

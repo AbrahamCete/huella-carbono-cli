@@ -35,12 +35,16 @@ func (c *Client) Stats(ctx context.Context, name string) (*StatsResult, error) {
 // labelCounter counts labels; a missing label is counted as "(none)".
 type labelCounter map[string]int
 
-func (l labelCounter) add(label *string) {
-	if label == nil {
-		l["(none)"]++
-		return
+func (l labelCounter) add(label *string, budget *textBudget) error {
+	name := "(none)"
+	if label != nil {
+		name = *label
 	}
-	l[*label]++
+	l[name]++
+	if l[name] == 1 {
+		return budget.keep(len(name))
+	}
+	return nil
 }
 
 func (l labelCounter) sorted() []LabelCount {
@@ -62,7 +66,7 @@ func (c *Client) footprintStats(ctx context.Context, res *StatsResult) error {
 	s := &FootprintStats{ByYear: []YearCount{}}
 	seals, sizes, regions, sectors := labelCounter{}, labelCounter{}, labelCounter{}, labelCounter{}
 	nifs, byYear := map[string]struct{}{}, map[int]*YearCount{}
-	years := yearTracker{last: d.last}
+	years, budget := yearTracker{last: d.last}, textBudget{}
 	info, err := d.read(ctx, footprintSheet, func(r sheetRow) error {
 		s.Footprints++
 		if nif := r.text("nif"); nif == nil {
@@ -85,11 +89,12 @@ func (c *Client) footprintStats(ctx context.Context, res *StatsResult) error {
 			y.Footprints++
 			y.MissingTotal += missing
 		}
-		seals.add(r.text("seal"))
-		sizes.add(r.text("size"))
-		regions.add(r.text("ccaa"))
-		sectors.add(r.text("sector"))
-		return nil
+		return cmp.Or(
+			seals.add(r.text("seal"), &budget),
+			sizes.add(r.text("size"), &budget),
+			regions.add(r.text("ccaa"), &budget),
+			sectors.add(r.text("sector"), &budget),
+		)
 	})
 	if err != nil {
 		return err
@@ -119,7 +124,7 @@ func (c *Client) projectStats(ctx context.Context, res *StatsResult) error {
 	for _, s := range projectSheets {
 		groups[s.status] = &ProjectGroup{Status: s.status}
 	}
-	d, infos, err := c.eachProject(ctx, "", func(p Project) {
+	d, infos, err := c.eachProject(ctx, "", func(p Project) error {
 		g := groups[p.Status]
 		g.Projects++
 		if p.AreaHa != nil {
@@ -131,6 +136,7 @@ func (c *Client) projectStats(ctx context.Context, res *StatsResult) error {
 			}
 			*g.AvailableTCO2 += *p.AvailableTCO2
 		}
+		return nil
 	})
 	if err != nil {
 		return err
@@ -151,7 +157,7 @@ func (c *Client) offsetStats(ctx context.Context, res *StatsResult) error {
 	for _, s := range movementSheets {
 		groups[s.kind] = &MovementGroup{TypeTotal: TypeTotal{Type: s.kind}}
 	}
-	d, infos, err := c.eachMovement(ctx, "", func(m Movement) { groups[m.Type].add(m) })
+	d, infos, err := c.eachMovement(ctx, "", func(m Movement) error { groups[m.Type].add(m); return nil })
 	if err != nil {
 		return err
 	}

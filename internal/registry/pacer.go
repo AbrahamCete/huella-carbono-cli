@@ -34,7 +34,7 @@ func (p *pacer) wait(ctx context.Context) error {
 	}
 	if delay := p.interval - time.Since(p.last); !p.last.IsZero() && delay > 0 {
 		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= delay {
-			return &nonRetryableError{err: &UpstreamError{Message: "the timeout is too short for the crawl delay of 10 seconds between requests to MITECO"}}
+			return &nonRetryableError{err: &localDeadlineError{&UpstreamError{Message: "the timeout is too short for the crawl delay of 10 seconds between requests to MITECO"}}}
 		}
 		timer := time.NewTimer(delay)
 		defer timer.Stop()

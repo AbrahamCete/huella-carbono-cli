@@ -133,7 +133,7 @@ type CompanyResult struct {
 
 // RankingQuery selects the largest footprints of one year.
 type RankingQuery struct {
-	Year   int // 0 means the newest year that is not partial
+	Year   int // 0 means the newest year with many registrations
 	By     string
 	CCAA   string
 	Sector string

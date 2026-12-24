@@ -31,6 +31,13 @@ type nonRetryableError struct{ err error }
 func (e *nonRetryableError) Error() string { return e.err.Error() }
 func (e *nonRetryableError) Unwrap() error { return e.err }
 
+// localDeadlineError marks a failure that only concerns the caller: its deadline is too
+// close to wait for the next request. Other callers of the same file must not receive it.
+type localDeadlineError struct{ err *UpstreamError }
+
+func (e *localDeadlineError) Error() string { return e.err.Error() }
+func (e *localDeadlineError) Unwrap() error { return e.err }
+
 // Client is a hardened read-only HTTP client for the MITECO registry workbooks.
 type Client struct {
 	baseURL       string
@@ -147,7 +154,7 @@ func (c *Client) open(ctx context.Context, path, label string, stale *payload) (
 			wait = c.retryDelay
 		}
 		if dl, has := ctx.Deadline(); has && time.Until(dl) <= wait {
-			return nil, statusError(resp.StatusCode, hint, label)
+			return nil, &localDeadlineError{statusError(resp.StatusCode, hint, label)}
 		}
 		timer := time.NewTimer(wait)
 		select {
@@ -159,7 +166,7 @@ func (c *Client) open(ctx context.Context, path, label string, stale *payload) (
 	}
 }
 
-func statusError(status int, retryAfter, label string) error {
+func statusError(status int, retryAfter, label string) *UpstreamError {
 	e := &UpstreamError{StatusCode: status}
 	switch status {
 	case http.StatusForbidden, http.StatusTooManyRequests:

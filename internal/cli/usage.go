@@ -76,7 +76,9 @@ var commandHelp = map[string]string{
 	"ranking": "Usage: huella-carbono ranking [--year <yyyy>] [--by <value>] [filters]\n" +
 		"Largest registered footprints of one year. Footprints without the value are excluded\n" +
 		"and counted. The registry is not an inventory of all emitters.\n\n" +
-		"  --year <yyyy>          Year of the footprint (default: the newest complete year)\n" +
+		"  --year <yyyy>          Year of the footprint (default: the newest year with many\n" +
+		"                         registrations). Registrations for the last two or three years\n" +
+		"                         keep arriving, so their rankings can still change.\n" +
 		"  --by <value>           " + strings.Join(registry.RankingMetrics, ", ") + " (default total)\n" +
 		ccaaHelp + sectorHelp + sizeHelp +
 		"  --limit <n>            Positions, 1..500 (default 10)\n" + commonHelp,

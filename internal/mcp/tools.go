@@ -334,7 +334,7 @@ func listTools() []toolDefinition {
 	return []toolDefinition{
 		{
 			Name:        "huella_search_footprints",
-			Description: "Search the corporate carbon footprints (tCO2e, scopes 1, 2, and 3) in Spain's official registry (MITECO). Registration covers only some organizations, so this is not an emissions inventory, and the newest year is partial." + caveats,
+			Description: "Search the corporate carbon footprints (tCO2e, scopes 1, 2, and 3) in Spain's official registry (MITECO). Registration covers only some organizations, so this is not an emissions inventory, and the footprints of the last two or three years are still being registered (year_partial)." + caveats,
 			InputSchema: objectSchema([]string{}, withPaging(props{
 				"query":    textProp("Words of the organization name. Case and accents are ignored."),
 				"nif":      nif,
@@ -454,8 +454,9 @@ func responseTooLarge(id json.RawMessage, maxBytes int) rpcResponse {
 	return rpcResponse{JSONRPC: "2.0", ID: id, Result: toolCallResult{Content: []toolContent{{Type: "text", Text: text}}, IsError: true}}
 }
 
-// toolJSONResponse encodes tool results as compact JSON inside content[0].text with bounded
-// intermediate buffering so oversized payloads abort immediately at maxResponseBytes.
+// toolJSONResponse encodes tool results as compact JSON inside content[0].text. The encoder
+// holds the whole payload in memory before its first write, so the limit here only replaces
+// oversized responses. The registry package bounds the text of each result beforehand.
 func toolJSONResponse(id json.RawMessage, payload any, isError bool, maxBytes int) rpcResponse {
 	if maxBytes <= 0 {
 		maxBytes = maxResponseFrameBytes
