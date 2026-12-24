@@ -1,0 +1,28 @@
+package registry
+
+import (
+	"testing"
+
+	"github.com/AbrahamCete/huella-carbono-cli/internal/registrytest"
+)
+
+func newTestClient(t *testing.T) (*Client, *registrytest.Server) {
+	t.Helper()
+	srv := registrytest.New(t)
+	return NewClient(WithBaseURL(srv.URL), WithRetryDelay(0)), srv
+}
+
+func codes(ws []Warning) map[string]bool {
+	out := map[string]bool{}
+	for _, w := range ws {
+		out[w.Code] = true
+	}
+	return out
+}
+
+func text(p *string) string {
+	if p == nil {
+		return "<nil>"
+	}
+	return *p
+}
